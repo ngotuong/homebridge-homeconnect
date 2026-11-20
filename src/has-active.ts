@@ -1,35 +1,78 @@
 // Homebridge plugin for Home Connect home appliances
 // Copyright © 2019-2026 Alexander Thoukydides
 
-import { Perms, Service } from 'homebridge';
+import { Characteristic, Perms, Service } from 'homebridge';
 
-import { ApplianceBase } from './appliance-generic.js';
+import { ApplianceBase, OnSetHandler } from './appliance-generic.js';
+import { DishwasherPresentation } from './config-types.js';
+import { OperationStateKey } from './homeconnect-device.js';
 import { assertIsDefined, Constructor } from './utils.js';
 
+// HomeKit presentation and state of the active program
+export interface ActiveProgramState {
+    active: boolean;
+    inUse:  boolean;
+    status: boolean;
+    fault:  boolean;
+}
+
+export function activeProgramPresentation(allowValve: boolean, configured?: DishwasherPresentation): DishwasherPresentation {
+    return allowValve && configured === 'valve' ? 'valve' : 'switch';
+}
+
+export function activeProgramState(
+    disconnected: boolean,
+    isOperationState: (...states: OperationStateKey[]) => boolean
+): ActiveProgramState {
+    return {
+        active: !disconnected && isOperationState('DelayedStart', 'Run', 'Aborting'),
+        inUse:  !disconnected && isOperationState('Run'),
+        status: !disconnected && isOperationState('Inactive', 'Ready', 'DelayedStart', 'Run', 'Finished'),
+        fault:   disconnected || isOperationState('Error')
+    };
+}
+
+export interface ActiveProgramControl {
+    readonly activeService?: Service;
+    setActiveProgramControl(handler: OnSetHandler<boolean>): void;
+}
+
 // Add operation state to an accessory
-export function HasActive<TBase extends Constructor<ApplianceBase>>(Base: TBase) {
+export function HasActive<TBase extends Constructor<ApplianceBase>>(Base: TBase, allowValve = false) {
     return class HasActive extends Base {
 
         // Accessory services
         readonly activeService?: Service;
+        readonly activePresentation: DishwasherPresentation;
 
         // Mixin constructor
         constructor(...args: any[]) {
             super(...args as ConstructorParameters<TBase>);
 
-            // Check whether an active program switch should be supported
-            if (!this.hasOptionalFeature('Switch', 'Active Program')) return;
+            // Only appliance classes that explicitly opt in may use a Valve
+            this.activePresentation = activeProgramPresentation(allowValve, this.config.dishwasherPresentation);
 
-            // Create a Switch service for the active program
-            this.activeService = this.makeService(this.Service.Switch, 'Active Program', 'active');
+            // Check whether an active program service should be supported
+            const serviceName = this.activePresentation === 'valve' ? 'Valve' : 'Switch';
+            if (!this.hasOptionalFeature(serviceName, 'Active Program')) return;
 
-            // Make On characteristic read-only unless programs can be controlled
-            this.activeService.getCharacteristic(this.Characteristic.On)
+            // Create the configured service for the active program
+            const serviceConstructor = this.activePresentation === 'valve' ? this.Service.Valve : this.Service.Switch;
+            this.activeService = this.makeService(serviceConstructor, 'Active Program', 'active');
+
+            // Make the control characteristic read-only unless programs can be controlled
+            this.getActiveCharacteristic()
                 .setProps({perms: [Perms.PAIRED_READ, Perms.NOTIFY]});
 
             // Add additional status characteristics
-            this.activeService.addOptionalCharacteristic(this.Characteristic.StatusActive);
-            this.activeService.getCharacteristic(this.Characteristic.StatusActive);
+            if (this.activePresentation === 'valve') {
+                this.activeService.getCharacteristic(this.Characteristic.InUse);
+                this.activeService.updateCharacteristic(
+                    this.Characteristic.ValveType, this.Characteristic.ValveType.GENERIC_VALVE);
+            } else {
+                this.activeService.addOptionalCharacteristic(this.Characteristic.StatusActive);
+                this.activeService.getCharacteristic(this.Characteristic.StatusActive);
+            }
             this.activeService.addOptionalCharacteristic(this.Characteristic.StatusFault);
             this.activeService.getCharacteristic(this.Characteristic.StatusFault);
 
@@ -43,24 +86,58 @@ export function HasActive<TBase extends Constructor<ApplianceBase>>(Base: TBase)
         updateActiveHK(): void {
             // Map the connection status and OperationState to the individual characteristics
             const disconnected = !this.device.getItem('connected');
-            const isActive = !disconnected && this.device.isOperationState('DelayedStart', 'Run', 'Aborting');
-            const isStatus = !disconnected && this.device.isOperationState('Inactive', 'Ready', 'DelayedStart', 'Run', 'Finished');
-            const isFault  =  disconnected || this.device.isOperationState('Error');
+            const state = activeProgramState(disconnected, (...states) => this.device.isOperationState(...states));
 
             // Update the characteristics
             const { NO_FAULT, GENERAL_FAULT } = this.Characteristic.StatusFault;
             assertIsDefined(this.activeService);
-            this.activeService.updateCharacteristic(this.Characteristic.On, isActive);
-            this.activeService.updateCharacteristic(this.Characteristic.StatusActive, isStatus);
-            this.activeService.updateCharacteristic(this.Characteristic.StatusFault, isFault ? GENERAL_FAULT : NO_FAULT);
+            this.updateActiveCharacteristic(state.active);
+            if (this.activePresentation === 'valve') {
+                const { IN_USE, NOT_IN_USE } = this.Characteristic.InUse;
+                this.activeService.updateCharacteristic(this.Characteristic.InUse, state.inUse ? IN_USE : NOT_IN_USE);
+            } else {
+                this.activeService.updateCharacteristic(this.Characteristic.StatusActive, state.status);
+            }
+            this.activeService.updateCharacteristic(this.Characteristic.StatusFault, state.fault ? GENERAL_FAULT : NO_FAULT);
 
             // Log the status
             const operationState = (this.device.getItem('BSH.Common.Status.OperationState') ?? '')
                 .replace(/^.*\./, '');
-            this.log.info((isActive ? 'Active' : 'Inactive')
-                        + (isStatus ? '' : ', attention required')
-                        + (isFault ? ', in error state' : '')
+            this.log.info((state.active ? 'Active' : 'Inactive')
+                        + (state.status ? '' : ', attention required')
+                        + (state.fault ? ', in error state' : '')
                         + (disconnected ? ' (disconnected)' : ` (${operationState})`));
+        }
+
+        // Get the presentation-specific control characteristic
+        getActiveCharacteristic(): Characteristic {
+            assertIsDefined(this.activeService);
+            const characteristic = this.activePresentation === 'valve'
+                ? this.Characteristic.Active : this.Characteristic.On;
+            return this.activeService.getCharacteristic(characteristic);
+        }
+
+        // Update the presentation-specific control characteristic
+        updateActiveCharacteristic(active: boolean): void {
+            const characteristic = this.getActiveCharacteristic();
+            if (this.activePresentation === 'valve') {
+                const { ACTIVE, INACTIVE } = this.Characteristic.Active;
+                characteristic.updateValue(active ? ACTIVE : INACTIVE);
+            } else {
+                characteristic.updateValue(active);
+            }
+        }
+
+        // Make the active program controllable without exposing its presentation to HasPrograms
+        setActiveProgramControl(handler: OnSetHandler<boolean>): void {
+            const characteristic = this.getActiveCharacteristic();
+            characteristic.setProps({ perms: [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY] });
+            if (this.activePresentation === 'valve') {
+                const { ACTIVE } = this.Characteristic.Active;
+                this.onSetNumber(characteristic, value => handler(value === ACTIVE));
+            } else {
+                this.onSetBoolean(characteristic, handler);
+            }
         }
     };
 }

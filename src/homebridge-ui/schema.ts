@@ -421,6 +421,27 @@ export class ConfigSchema extends ConfigSchemaData {
         return { schema, form };
     }
 
+    // Construct a schema for a dishwasher's HomeKit presentation
+    getSchemaFragmentDishwasherPresentation(appliance: SchemaAppliance): SchemaFormFragment {
+        if (appliance.type !== 'Dishwasher') return { schema: {}, form: [] };
+        return {
+            schema: {
+                dishwasherPresentation: {
+                    type:       'string',
+                    default:    'switch',
+                    enum:       ['switch', 'valve'],
+                    enumNames:  ['Switch', 'Valve']
+                }
+            },
+            form: [{
+                key:            'dishwasherPresentation',
+                title:          'Active Program Presentation',
+                type:           'select',
+                description:    'Choose how the Active Program service is presented in Apple Home.'
+            }]
+        };
+    }
+
     // Construct a schema for an appliance's programs
     getSchemaFragmentAppliancePrograms(appliance: SchemaAppliance): SchemaFormFragment {
         // Special case if the appliance does not support any programs
@@ -710,6 +731,7 @@ export class ConfigSchema extends ConfigSchemaData {
 
         // Generate schema fragments for the appliance configuration
         const namesSchema    = this.getSchemaFragmentApplianceNames(appliance);
+        const presentationSchema = this.getSchemaFragmentDishwasherPresentation(appliance);
         const featuresSchema = this.getSchemaFragmentApplianceOptionalFeatures(appliance);
         const programsSchema = this.getSchemaFragmentAppliancePrograms(appliance);
 
@@ -722,6 +744,7 @@ export class ConfigSchema extends ConfigSchemaData {
                     default:    true
                 },
                 ...namesSchema.schema,
+                ...presentationSchema.schema,
                 ...featuresSchema.schema,
                 ...programsSchema.schema
             }
@@ -739,7 +762,7 @@ export class ConfigSchema extends ConfigSchemaData {
         }, {
             type:           'fieldset',
             notitle:        true,
-            items:          [...namesSchema.form, ...featuresSchema.form, ...programsSchema.form],
+            items:          [...namesSchema.form, ...presentationSchema.form, ...featuresSchema.form, ...programsSchema.form],
             condition: {
                 functionBody: `try { ${programsSchema.code ?? ''} } catch (err) {} return !!model.enabled;`
             }

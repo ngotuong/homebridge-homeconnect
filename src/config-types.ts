@@ -36,10 +36,12 @@ export interface ConfigAppliances {
 
 // Configuration for a single appliance
 export type AddProgramsConfig = 'none' | 'auto' | 'custom';
+export type DishwasherPresentation = 'switch' | 'valve';
 export interface ApplianceConfig {
     enabled?:               boolean;
     names?:                 { prefix: ApplianceNamesPrefix };
     features?:              ApplianceFeatures;
+    dishwasherPresentation?: DishwasherPresentation;
     addprograms?:           AddProgramsConfig;
     programs?:              ApplianceProgramConfig[];
 }

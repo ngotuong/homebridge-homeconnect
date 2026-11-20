@@ -47,7 +47,7 @@ export class ApplianceDishwasher extends
     HasEvents(
     HasDoor(
     HasActive(
-    ApplianceGeneric)))))))) {
+    ApplianceGeneric, true)))))))) {
 
     constructor(...args: ConstructorParameters<typeof ApplianceGeneric>) {
         super(...args);

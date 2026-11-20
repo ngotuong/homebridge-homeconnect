@@ -6,6 +6,7 @@ import { Perms, Service } from 'homebridge';
 import { setTimeout as setTimeoutP } from 'timers/promises';
 
 import { ApplianceBase } from './appliance-generic.js';
+import { ActiveProgramControl } from './has-active.js';
 import { Constructor, MS, assertIsDefined, columns, formatList, plural } from './utils.js';
 import { logError } from './log-error.js';
 import { OptionValues, PowerState, ProgramKey } from './api-value-types.js';
@@ -44,7 +45,7 @@ const READY_TIMEOUT = 2 * 60 * MS;
 const READY_DELAY = 1 * MS;
 
 // Add program support to an accessory
-export function HasPrograms<TBase extends Constructor<ApplianceBase & { activeService?: Service }>>(Base: TBase) {
+export function HasPrograms<TBase extends Constructor<ApplianceBase & ActiveProgramControl>>(Base: TBase) {
     return class HasPrograms extends Base {
 
         // Accessory services
@@ -622,12 +623,10 @@ export function HasPrograms<TBase extends Constructor<ApplianceBase & { activeSe
 
         // Add the ability to pause and resume programs
         addActiveProgramControl(supportsPause = false, supportsResume = false, updateProgramHC: UpdateProgramHC): void {
-            // Make the (Operation State) active On characteristic writable
+            // Make the (Operation State) active characteristic writable
             // (status update is performed by the normal Operation State handler)
             assertIsDefined(this.activeService);
-            const onCharacteristic = this.activeService.getCharacteristic(this.Characteristic.On);
-            onCharacteristic.setProps({ perms: [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY] });
-            this.onSetBoolean(onCharacteristic, async value => {
+            this.setActiveProgramControl(async value => {
                 // Use pause and resume if supported in the current state
                 if (!value && supportsPause
                         && this.device.isOperationState('DelayedStart', 'Run', 'ActionRequired')) {
