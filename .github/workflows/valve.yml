@@ -1,0 +1,72 @@
+name: Dishwasher Valve checks and release
+
+on:
+  push:
+    branches: [valve]
+  pull_request:
+    branches: [valve]
+  workflow_dispatch:
+    inputs:
+      approve_release:
+        description: Publish this tested Valve build for installation
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: valve-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint
+      - name: Test Valve lifecycle and read-only controls
+        run: npx tsx bin/test-active.ts
+      - name: Prepare isolated startup configuration
+        run: cp -R .devcontainer/.homebridge "$HOME/"
+      - name: Test Homebridge startup
+        run: npx tsx bin/test-startup.ts
+      - name: Build installable package and checksum
+        run: |
+          mkdir -p valve-package
+          npm pack --pack-destination valve-package
+          cd valve-package
+          sha256sum *.tgz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dishwasher-valve-${{ github.sha }}
+          path: valve-package/
+          retention-days: 30
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.approve_release && github.ref == 'refs/heads/valve'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: dishwasher-valve-${{ github.sha }}
+          path: valve-package
+      - name: Publish approved build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          tag="valve-${version}-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" valve-package/* --target "$GITHUB_SHA" \
+            --title "HomeConnect ${version} with Dishwasher Valve" \
+            --notes "Manually approved Valve build. Commit: ${GITHUB_SHA}. Includes lifecycle, read-only mode, and countdown tests. Back up Homebridge and install while the dishwasher is idle."

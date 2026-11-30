@@ -1,0 +1,28 @@
+name: Check HomeConnect upstream
+
+on:
+  schedule:
+    - cron: '23 23 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: valve-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: valve
+          fetch-depth: 0
+      - name: Propose latest stable upstream release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/valve-upstream.mjs
