@@ -13,8 +13,9 @@ const SPAWN_ARGS = '-C -D -I -P .. --strict-plugin-resolution'.split(' ');
 // Log messages indicating success or failure
 type Tests = Record<string, RegExp>;
 const SUCCESS_TESTS: Tests = {
-    // eslint-disable-next-line max-len
-    'Startup':      /\[HomeConnect\] (Please authorise access to your appliances(.*) using the associated Home Connect or SingleKey ID email address by visiting:|Starting events stream for all appliances)/
+    'Startup':      process.env.HOMECONNECT_TEST_MOCK ? /\[HomeConnect\] Found 8 appliances/
+        // eslint-disable-next-line max-len
+        : /\[HomeConnect\] (Please authorise access to your appliances(.*) using the associated Home Connect or SingleKey ID email address by visiting:|Starting events stream for all appliances)/
 };
 const FAILURE_TESTS: Tests = {};
 

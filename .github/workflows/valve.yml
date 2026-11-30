@@ -34,9 +34,13 @@ jobs:
       - name: Test Valve lifecycle and read-only controls
         run: npx tsx bin/test-active.ts
       - name: Prepare isolated startup configuration
-        run: cp -R .devcontainer/.homebridge "$HOME/"
+        run: |
+          cp -R .devcontainer/.homebridge "$HOME/"
+          node -e 'const fs=require("fs");const p=process.env.HOME+"/.homebridge/config.json";const c=JSON.parse(fs.readFileSync(p));c.platforms[0].debug=["Mock Appliances"];fs.writeFileSync(p,JSON.stringify(c));'
       - name: Test Homebridge startup
         run: npx tsx bin/test-startup.ts
+        env:
+          HOMECONNECT_TEST_MOCK: '1'
       - name: Build installable package and checksum
         run: |
           mkdir -p valve-package
