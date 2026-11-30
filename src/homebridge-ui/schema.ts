@@ -431,6 +431,10 @@ export class ConfigSchema extends ConfigSchemaData {
                     default:    'switch',
                     enum:       ['switch', 'valve'],
                     enumNames:  ['Switch', 'Valve']
+                },
+                dishwasherValveReadOnly: {
+                    type:       'boolean',
+                    default:    false
                 }
             },
             form: [{
@@ -438,6 +442,11 @@ export class ConfigSchema extends ConfigSchemaData {
                 title:          'Active Program Presentation',
                 type:           'select',
                 description:    'Choose how the Active Program service is presented in Apple Home.'
+            }, {
+                key:            'dishwasherValveReadOnly',
+                title:          'Read-only Active Program Valve',
+                condition:      { functionBody: 'return model.dishwasherPresentation === "valve";' },
+                description:    'Show Valve status and remaining time without allowing program control from the Valve.'
             }]
         };
     }

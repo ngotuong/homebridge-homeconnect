@@ -42,6 +42,7 @@ export interface ApplianceConfig {
     names?:                 { prefix: ApplianceNamesPrefix };
     features?:              ApplianceFeatures;
     dishwasherPresentation?: DishwasherPresentation;
+    dishwasherValveReadOnly?: boolean;
     addprograms?:           AddProgramsConfig;
     programs?:              ApplianceProgramConfig[];
 }

@@ -10,38 +10,46 @@
 
 import assert from 'node:assert/strict';
 
-import { Accessory, Characteristic, Perms, Service, uuid } from '@homebridge/hap-nodejs';
+import { Accessory, Characteristic, HapStatusError, Perms, Service, uuid } from '@homebridge/hap-nodejs';
 
 import { HasActive, activeProgramPresentation, activeProgramState } from '../src/has-active.js';
 import { HasRemainingTime } from '../src/has-remainingtime.js';
 import { ConfigSchema } from '../src/homebridge-ui/schema.js';
 import { SchemaAppliance } from '../src/homebridge-ui/schema-data.js';
 import { checkers } from '../src/ti/config-types.js';
+import { ApplianceConfig } from '../src/config-types.js';
+import { Serialised, SerialisedOperation } from '../src/serialised.js';
 
 // Minimal appliance base used to exercise the HasActive mixin with real HAP services
 class TestApplianceBase {
     readonly Service = Service;
     readonly Characteristic = Characteristic;
+    readonly platform = { hb: { hap: { HapStatusError } } };
     readonly accessory = new Accessory('Test Appliance', uuid.generate(String(Math.random())));
     readonly log = { info: (_message: string): void => undefined };
-    readonly config: { dishwasherPresentation?: 'switch' | 'valve' };
+    readonly config: ApplianceConfig;
+    readonly events = new Map<string, (() => unknown)[]>();
+    readonly items: Record<string, number> = {};
     readonly device: {
         operationState: string;
         connected: boolean;
-        getItem: (key: string) => boolean | string;
+        getItem: (key: string) => boolean | string | number | undefined;
         isOperationState: (...states: string[]) => boolean;
         on: (_event: string, _handler: () => unknown) => void;
     };
 
-    constructor(config: { dishwasherPresentation?: 'switch' | 'valve' } = {}) {
+    constructor(config: ApplianceConfig = {}) {
         this.config = config;
         this.device = {
             operationState: 'Ready',
             connected:      true,
             getItem:        key => key === 'connected' ? this.device.connected
-                : `BSH.Common.EnumType.OperationState.${this.device.operationState}`,
+                : key === 'BSH.Common.Status.OperationState'
+                    ? `BSH.Common.EnumType.OperationState.${this.device.operationState}` : this.items[key],
             isOperationState: (...states) => states.includes(this.device.operationState),
-            on:             () => undefined
+            on:             (event, handler) => {
+                this.events.set(event, [...(this.events.get(event) ?? []), handler]);
+            }
         };
     }
 
@@ -51,7 +59,14 @@ class TestApplianceBase {
         return this.accessory.addService(serviceConstructor, suffix, subtype);
     }
 
-    makeSerialised(operation: () => void): () => void { return operation; }
+    makeSerialised<Value>(operation: SerialisedOperation<Value>, defaultValue?: Value) {
+        const serialised = new Serialised(this.log as any, operation, defaultValue as Value);
+        return (value?: Value) => serialised.trigger(value);
+    }
+
+    async emit(event: string): Promise<void> {
+        await Promise.all((this.events.get(event) ?? []).map(handler => handler()));
+    }
 
     onSetBoolean(characteristic: Characteristic, handler: (value: boolean) => unknown): Characteristic {
         return characteristic.onSet(value => handler(value as boolean));
@@ -62,10 +77,10 @@ class TestApplianceBase {
     }
 }
 
-function makeActive(allowValve: boolean, dishwasherPresentation?: 'switch' | 'valve'): any {
+function makeActive(allowValve: boolean, dishwasherPresentation?: 'switch' | 'valve', readOnly = false): any {
     const ActiveAppliance = HasActive(TestApplianceBase as any, allowValve);
     const TimedActiveAppliance = HasRemainingTime(ActiveAppliance);
-    return new TimedActiveAppliance({ dishwasherPresentation });
+    return new TimedActiveAppliance({ dishwasherPresentation, dishwasherValveReadOnly: readOnly });
 }
 
 function testPresentationSelection(): void {
@@ -106,6 +121,121 @@ async function testValveService(): Promise<void> {
     assert.equal(requested, true);
 }
 
+function testValveDuration(): void {
+    const appliance = makeActive(true, 'valve');
+    const service = appliance.activeService as Service;
+    const duration = service.getCharacteristic(Characteristic.SetDuration);
+    let remaining = 2580;
+    appliance.device.getItem = (key: string) => key === 'BSH.Common.Option.RemainingProgramTime' ? remaining : 0;
+
+    appliance.updateRemainingTimeHK('active');
+    assert.equal(duration.value, 2580);
+    assert.equal(service.getCharacteristic(Characteristic.RemainingDuration).value, 2580);
+    remaining = 2520;
+    appliance.updateRemainingTimeHK('active');
+    assert.equal(duration.value, 2580);
+    assert.equal(service.getCharacteristic(Characteristic.RemainingDuration).value, 2520);
+    remaining = 3000;
+    appliance.updateRemainingTimeHK('active');
+    assert.equal(duration.value, 3000);
+    assert.equal(duration.props.perms.includes(Perms.PAIRED_WRITE), false);
+
+    appliance.updateRemainingTimeHK('idle');
+    assert.equal(duration.value, 0);
+    assert.equal(service.getCharacteristic(Characteristic.RemainingDuration).value, 0);
+    remaining = 600;
+    appliance.updateRemainingTimeHK('active');
+    assert.equal(duration.value, 600);
+
+    assert.equal(makeActive(true).activeService.testCharacteristic(Characteristic.SetDuration), false);
+    assert.equal(makeActive(false, 'valve').activeService.testCharacteristic(Characteristic.SetDuration), false);
+}
+
+async function testReadOnlyValve(): Promise<void> {
+    const appliance = makeActive(true, 'valve', true);
+    let requests = 0;
+    appliance.setActiveProgramControl(() => { requests++; });
+    const active = appliance.getActiveCharacteristic() as Characteristic;
+    assert.equal(active.props.perms.includes(Perms.PAIRED_WRITE), false);
+    await assert.rejects(active.handleSetRequest(1));
+    await assert.rejects(active.handleSetRequest(0));
+    assert.equal(requests, 0);
+    appliance.device.operationState = 'Run';
+    await appliance.emit('BSH.Common.Status.OperationState');
+    assert.equal(active.value, 1);
+
+    for (const [allowValve, presentation] of [[true, 'switch'], [false, 'valve']] as const) {
+        const other = makeActive(allowValve, presentation, true);
+        other.setActiveProgramControl(() => { requests++; });
+        assert.equal(other.getActiveCharacteristic().props.perms.includes(Perms.PAIRED_WRITE), true);
+        await other.getActiveCharacteristic().handleSetRequest(true);
+    }
+    assert.equal(requests, 2);
+}
+
+async function testValveLifecycle(): Promise<void> {
+    const appliance = makeActive(true, 'valve');
+    const service = appliance.activeService as Service;
+    const value = (type: typeof Characteristic.Active) => service.getCharacteristic(type).value;
+    const operation = async (state: string) => {
+        appliance.device.operationState = state;
+        await appliance.emit('BSH.Common.Status.OperationState');
+    };
+    appliance.items['BSH.Common.Option.RemainingProgramTime'] = 1200;
+    appliance.items['BSH.Common.Option.StartInRelative'] = 600;
+    await operation('DelayedStart');
+    assert.equal(value(Characteristic.Active), 1);
+    assert.equal(value(Characteristic.InUse), 0);
+    assert.equal(value(Characteristic.RemainingDuration), 1800);
+    await operation('Run');
+    assert.equal(value(Characteristic.InUse), 1);
+    assert.equal(value(Characteristic.RemainingDuration), 1200);
+    for (const paused of ['Pause', 'ActionRequired']) {
+        await operation(paused);
+        assert.equal(value(Characteristic.Active), 1);
+        assert.equal(value(Characteristic.InUse), 0);
+        assert.equal(value(Characteristic.RemainingDuration), 1200);
+    }
+    await operation('Run');
+    assert.equal(value(Characteristic.InUse), 1);
+    appliance.device.connected = false;
+    await appliance.emit('connected');
+    assert.equal(value(Characteristic.StatusFault), 1);
+    assert.equal(value(Characteristic.InUse), 0);
+    appliance.device.connected = true;
+    await appliance.emit('connected');
+    assert.equal(value(Characteristic.InUse), 1);
+    assert.equal(value(Characteristic.StatusFault), 0);
+    await operation('Error');
+    assert.equal(value(Characteristic.StatusFault), 1);
+
+    for (const event of ['ProgramFinished', 'ProgramAborted']) {
+        await operation('Run');
+        await appliance.emit(`BSH.Common.Event.${event}`);
+        assert.equal(value(Characteristic.Active), 0);
+        assert.equal(value(Characteristic.InUse), 0);
+        assert.equal(value(Characteristic.RemainingDuration), 0);
+        assert.equal(value(Characteristic.SetDuration), 0);
+        await appliance.emit('BSH.Common.Option.RemainingProgramTime');
+        assert.equal(value(Characteristic.RemainingDuration), 0);
+        await appliance.emit('connected');
+        assert.equal(value(Characteristic.Active), 0);
+    }
+    await operation('Run');
+    assert.equal(value(Characteristic.Active), 1);
+    assert.equal(value(Characteristic.RemainingDuration), 1200);
+    await operation('Finished');
+    assert.equal(value(Characteristic.Active), 0);
+    assert.equal(value(Characteristic.RemainingDuration), 0);
+
+    for (const estimate of [NaN, Infinity, -60, 42.7, 999999]) {
+        appliance.items['BSH.Common.Option.RemainingProgramTime'] = estimate;
+        await operation('Run');
+        const expected = Number.isFinite(estimate) ? Math.max(0, Math.min(172680, Math.round(estimate))) : 0;
+        assert.equal(value(Characteristic.RemainingDuration), expected);
+    }
+}
+
 function testCachedServiceMigration(): void {
     const accessory = new Accessory('Cached Dishwasher', uuid.generate('Cached Dishwasher'));
     const cachedSwitch = accessory.addService(Service.Switch, 'Active Program', 'active');
@@ -135,6 +265,8 @@ function testConfiguration(): void {
     assert.equal(checkers.ConfigAppliances.test({ dishwasher: { dishwasherPresentation: 'switch' }}), true);
     assert.equal(checkers.ConfigAppliances.test({ dishwasher: { dishwasherPresentation: 'valve' }}), true);
     assert.equal(checkers.ConfigAppliances.test({ dishwasher: { dishwasherPresentation: 'faucet' }}), false);
+    assert.equal(checkers.ConfigAppliances.test({ dishwasher: { dishwasherValveReadOnly: true }}), true);
+    assert.equal(checkers.ConfigAppliances.test({ dishwasher: { dishwasherValveReadOnly: 'true' }}), false);
 
     const appliance = (type: string): SchemaAppliance => ({
         brand:      'Test',
@@ -154,10 +286,14 @@ function testConfiguration(): void {
     assert.ok(presentation);
     assert.deepEqual(presentation.enum, ['switch', 'valve']);
     assert.equal(presentation.default, 'switch');
+    assert.equal(dishwasher.schema.dishwasherValveReadOnly.default, false);
     assert.deepEqual(oven, { schema: {}, form: [] });
 }
 
 await testValveService();
+await testReadOnlyValve();
+await testValveLifecycle();
+testValveDuration();
 testPresentationSelection();
 testOperationStateMapping();
 testCachedServiceMigration();

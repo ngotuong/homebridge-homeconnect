@@ -1,7 +1,7 @@
 // Homebridge plugin for Home Connect home appliances
 // Copyright © 2019-2026 Alexander Thoukydides
 
-import { Characteristic, Perms, Service } from 'homebridge';
+import { Characteristic, HAPStatus, Perms, Service } from 'homebridge';
 
 import { ApplianceBase, OnSetHandler } from './appliance-generic.js';
 import { DishwasherPresentation } from './config-types.js';
@@ -22,10 +22,12 @@ export function activeProgramPresentation(allowValve: boolean, configured?: Dish
 
 export function activeProgramState(
     disconnected: boolean,
-    isOperationState: (...states: OperationStateKey[]) => boolean
+    isOperationState: (...states: OperationStateKey[]) => boolean,
+    presentation: DishwasherPresentation = 'switch'
 ): ActiveProgramState {
     return {
-        active: !disconnected && isOperationState('DelayedStart', 'Run', 'Aborting'),
+        active: !disconnected && (isOperationState('DelayedStart', 'Run', 'Aborting')
+            || (presentation === 'valve' && isOperationState('Pause', 'ActionRequired'))),
         inUse:  !disconnected && isOperationState('Run'),
         status: !disconnected && isOperationState('Inactive', 'Ready', 'DelayedStart', 'Run', 'Finished'),
         fault:   disconnected || isOperationState('Error')
@@ -77,16 +79,21 @@ export function HasActive<TBase extends Constructor<ApplianceBase>>(Base: TBase,
             this.activeService.getCharacteristic(this.Characteristic.StatusFault);
 
             // Update the status
-            const updateHK = this.makeSerialised(() => { this.updateActiveHK(); });
-            this.device.on('BSH.Common.Status.OperationState', updateHK);
-            this.device.on('connected',                        updateHK);
+            const updateHK = this.makeSerialised<boolean>(ended => { this.updateActiveHK(ended); }, false);
+            this.device.on('BSH.Common.Status.OperationState', () => updateHK(false));
+            this.device.on('connected',                        () => updateHK());
+            if (this.activePresentation === 'valve') {
+                this.device.on('BSH.Common.Event.ProgramFinished', () => updateHK(true));
+                this.device.on('BSH.Common.Event.ProgramAborted',  () => updateHK(true));
+            }
         }
 
         // Deferred update of HomeKit state from Home Connect events
-        updateActiveHK(): void {
+        updateActiveHK(programEnded = false): void {
             // Map the connection status and OperationState to the individual characteristics
             const disconnected = !this.device.getItem('connected');
-            const state = activeProgramState(disconnected, (...states) => this.device.isOperationState(...states));
+            const state = activeProgramState(disconnected, (...states) => programEnded
+                ? states.includes('Finished') : this.device.isOperationState(...states), this.activePresentation);
 
             // Update the characteristics
             const { NO_FAULT, GENERAL_FAULT } = this.Characteristic.StatusFault;
@@ -131,6 +138,13 @@ export function HasActive<TBase extends Constructor<ApplianceBase>>(Base: TBase,
         // Make the active program controllable without exposing its presentation to HasPrograms
         setActiveProgramControl(handler: OnSetHandler<boolean>): void {
             const characteristic = this.getActiveCharacteristic();
+            if (this.activePresentation === 'valve' && this.config.dishwasherValveReadOnly) {
+                characteristic.setProps({ perms: [Perms.PAIRED_READ, Perms.NOTIFY] });
+                characteristic.onSet(() => {
+                    throw new this.platform.hb.hap.HapStatusError(HAPStatus.READ_ONLY_CHARACTERISTIC);
+                });
+                return;
+            }
             characteristic.setProps({ perms: [Perms.PAIRED_READ, Perms.PAIRED_WRITE, Perms.NOTIFY] });
             if (this.activePresentation === 'valve') {
                 const { ACTIVE } = this.Characteristic.Active;

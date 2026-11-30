@@ -78,6 +78,14 @@ The `clientid` should be set to the *Client ID* obtained from the [Home Connect 
 
 Additional configuration is recommended to [customise the appliance programs](https://github.com/thoukydides/homebridge-homeconnect/wiki/Programs), and to select optional features. The easiest way to configure this plugin is via the [Homebridge UI](https://github.com/homebridge/homebridge-config-ui-x) configuration editor. This plugin implements a [custom user interface](https://developers.homebridge.io/#/custom-plugin-ui) that dynamically updates with the appropriate options for the connected appliances. Manual configuration via the [`config.json`](https://github.com/thoukydides/homebridge-homeconnect/wiki/config.json) file is possible, but not recommended.
 
+### Dishwasher Active Program Valve
+
+For a dishwasher, set `dishwasherPresentation` to `"valve"` in its appliance configuration to show Active Program as a Valve with remaining time. The default is `"switch"`.
+
+Set `dishwasherValveReadOnly` to `true` to monitor the Valve without allowing writes to its Active characteristic. The default is `false`. This option applies only to the dishwasher's Active Program Valve.
+
+The Valve stays active during delayed start, running, pause, required user action, and aborting. It is in use only while running. Completion or cancellation clears the active state and remaining time. Disconnection clears Active and InUse and sets StatusFault until the appliance reconnects.
+
 ## Appliance Support
 
 This plugin supports most capabilities of the [Home Connect API](https://developer.home-connect.com/) that can be sensibly mapped to Apple-defined [HomeKit services and characteristics](https://github.com/thoukydides/homebridge-homeconnect/wiki/Functionality). More details can be found in the [functionality summary](https://github.com/thoukydides/homebridge-homeconnect/wiki/Functionality).

@@ -1,7 +1,7 @@
 // Homebridge plugin for Home Connect home appliances
 // Copyright © 2019-2026 Alexander Thoukydides
 
-import { Service } from 'homebridge';
+import { Perms, Service } from 'homebridge';
 
 import { ApplianceBase } from './appliance-generic.js';
 import { Constructor, assertIsDefined, formatSeconds } from './utils.js';
@@ -22,13 +22,21 @@ export function HasRemainingTime<TBase extends Constructor<ApplianceBase & { act
         constructor(...args: any[]) {
             super(...args as ConstructorParameters<TBase>);
 
-            // Remaining duration only supported if active program switch enabled
+            // Remaining duration only supported if the active program service is enabled
             if (!this.activeService) return;
 
             // Add a progress position
             this.activeService.addOptionalCharacteristic(this.Characteristic.RemainingDuration);
             this.activeService.getCharacteristic(this.Characteristic.RemainingDuration)
                 .setProps({ maxValue: MAX_REMAINING_DURATION });
+
+            // Give HomeKit a countdown duration for a program-controlled Valve.
+            // The appliance determines the duration, so it cannot be edited in HomeKit.
+            if (this.activeService.UUID === this.Service.Valve.UUID) {
+                this.activeService.getCharacteristic(this.Characteristic.SetDuration)
+                    .setProps({ maxValue: MAX_REMAINING_DURATION, perms: [Perms.PAIRED_READ, Perms.NOTIFY] })
+                    .updateValue(0);
+            }
 
             // Update the status
             const updateHK = this.makeSerialised<RemainingTimeState>(value => { this.updateRemainingTimeHK(value); }, 'idle');
@@ -62,8 +70,16 @@ export function HasRemainingTime<TBase extends Constructor<ApplianceBase & { act
                 break;
             }
 
-            // Update the characteristic if the duration has changed
+            // Ignore invalid estimates and keep Valve values within the advertised range.
             assertIsDefined(this.activeService);
+            if (this.activeService.UUID === this.Service.Valve.UUID) {
+                remainingDuration = Number.isFinite(remainingDuration)
+                    ? Math.max(0, Math.min(MAX_REMAINING_DURATION, Math.round(remainingDuration))) : 0;
+                const duration = this.activeService.getCharacteristic(this.Characteristic.SetDuration);
+                // Keep the countdown baseline as time elapses, extending it if the appliance revises its estimate.
+                const seconds = state === 'idle' ? 0 : Math.max(Number(duration.value), remainingDuration);
+                if (seconds !== duration.value) duration.updateValue(seconds);
+            }
             const prevRemainingDuration = this.activeService.getCharacteristic(this.Characteristic.RemainingDuration).value;
             if (remainingDuration !== prevRemainingDuration) {
                 this.log.info(description);
