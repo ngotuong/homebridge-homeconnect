@@ -8,6 +8,8 @@ Review and merge the update PR. In Actions, run `Dishwasher Valve checks and rel
 
 Scheduled workflows need to be enabled in the fork. GitHub can disable scheduled workflows in inactive public repositories. Workflow failures and issues appear in GitHub notifications according to your account preferences.
 
-The published package is ready for installation on Raspberry Pi. Raspberry Pi deployment requires a separately configured local connection, idle check, backup, child-bridge restart and rollback. Release approval currently publishes a package only. It does not install or restart Homebridge.
+The published package can be installed using the private deployment repository at `https://github.com/ngotuong/homeconnect-deploy`. Its `Deploy approved Dishwasher Valve` workflow accepts the published release tag. Leave `check_only` enabled to verify readiness, or disable it to approve installation while the dishwasher is idle. The Pi updater verifies the checksum, saves a local backup, restarts only the HomeConnect child bridge and checks Valve health. A failed installation or health check attempts to restore the saved plugin.
+
+The Pi runner is registered only to the private deployment repository. Public fork workflows run on GitHub-hosted machines. Publishing a package and installing it are separate approvals.
 
 The standard Homebridge plugin Update button installs the official upstream package, which does not contain these Valve changes.
